@@ -5,10 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070d24">
 <meta name="robots" content="noindex">
+<meta name="description" content="A little birthday card. Open it somewhere quiet, with the sound on.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="A birthday card for you 🎂">
+<meta property="og:description" content="Open it somewhere quiet, with the sound on.">
+<!-- link preview picture: preview.jpg must sit next to this file in the birthday-card repository -->
+<meta property="og:url" content="https://as1-design.github.io/birthday-card/">
+<meta property="og:image" content="https://as1-design.github.io/birthday-card/preview.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A purple envelope with a gold seal under a starry sky">
+<meta name="twitter:card" content="summary_large_image">
 <title>A birthday card for you</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎂</text></svg>">
 <!--
-  Night-sky birthday card · version 1.1 · 7 December 2026
+  Night-sky birthday card · version 1.2 · 7 December 2026
 
   What it is: an envelope opens under a starry sky, a word search hides the
   words you choose, each word found floats away as a lantern, the quote appears,
@@ -19,7 +30,8 @@
   1. Open the page with nothing after # in the address: you get the setup screen.
   2. Type the name, the words and your message. Preview, then "Make link".
   3. Send that link. Everything you typed is inside the link after the # sign,
-     which browsers never send to a server. It is scrambled, not encrypted.
+     which browsers never send to a server. It is compressed and scrambled,
+     not encrypted. Links look like  …/#for-laura.c2.xxxxx  (old c1 links still open).
 
   How to edit: change the CONTENT block at the top of the script
   (quote, number of candles, example words, colours).
@@ -465,7 +477,6 @@ const CONTENT = {
   fillLetters: 'AABCDEEEFGHIIKLMNNOOPRRSSTTUWY',
   sendNote: 'Open this when you’ve got five quiet minutes, with the sound on 🎂',
   title: n => `${n} words are hiding here`,   // word-search heading; n is "Ten", "Nine"…
-  hashPrefix: 'c1.',
   seenKey: 'bdaycard.seen.',               // remembers on the friend's phone that the card was finished
   draftKey: 'bdaycard.draft.v1'
 };
@@ -482,10 +493,25 @@ const later = (fn, ms) => S.timers.push(setTimeout(fn, ms));
 function clearTimers(){ S.timers.forEach(t => { clearTimeout(t); clearInterval(t); }); S.timers = []; }
 
 // Pack the card into the link (after #) and back
-function enc(o){ const b = new TextEncoder().encode(JSON.stringify(o)); let bin = ''; b.forEach(x => bin += String.fromCharCode(x));
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
-function dec(h){ let s = h.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '=';
-  const bin = atob(s); return JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0)))); }
+// c2 = compressed (about a third shorter); c1 = the first version, plain. Both still open.
+const toB64 = bytes => { let bin = ''; bytes.forEach(x => bin += String.fromCharCode(x));
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const fromB64 = s => { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '=';
+  return Uint8Array.from(atob(s), c => c.charCodeAt(0)); };
+const squeeze = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+async function enc(o){
+  const raw = new TextEncoder().encode(JSON.stringify(o));
+  try { return 'c2.' + toB64(await squeeze(raw, new CompressionStream('deflate-raw'))); }
+  catch (e) { return 'c1.' + toB64(raw); }        // very old browser: plain version
+}
+async function dec(kind, code){
+  let b = fromB64(code);
+  if (kind === 'c2') b = await squeeze(b, new DecompressionStream('deflate-raw'));
+  return JSON.parse(new TextDecoder().decode(b));
+}
+// a readable start for the link ("for-laura"), so it looks like a card and not a random code
+const slug = n => { const s = String(n).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20).replace(/-+$/, '');
+  return s ? 'for-' + s + '.' : ''; };
 function tidy(o){
   if (!o || typeof o !== 'object') return null;
   const w = [...new Set((Array.isArray(o.w) ? o.w : []).map(cleanWord)
@@ -494,14 +520,14 @@ function tidy(o){
   const d = /^\d{4}-\d{2}-\d{2}$/.test(o.d) ? o.d : '';
   return { n: clip(o.n, 30).trim() || 'you', f: clip(o.f, 30).trim(), w, m: clip(o.m, 1500), d };
 }
-function readLink(){
+async function readLink(){
   let h = location.hash.slice(1);
   try { h = decodeURIComponent(h); } catch (e) {}
   if (!h) return null;
-  if (!h.startsWith(CONTENT.hashPrefix)) return { bad:true };
-  // messaging apps sometimes stick a full stop, bracket or space on the end: keep only the code itself
-  const code = h.slice(CONTENT.hashPrefix.length).replace(/[^A-Za-z0-9_-][\s\S]*$/, '');
-  try { return tidy(dec(code)) || { bad:true }; } catch (e) { return { bad:true }; }
+  // find c1. or c2. and the code after it; anything stuck on the end (a full stop, a bracket) is left out
+  const m = h.match(/(?:^|\.)(c[12])\.([A-Za-z0-9_-]+)/);
+  if (!m) return { bad:true };
+  try { return tidy(await dec(m[1], m[2])) || { bad:true }; } catch (e) { return { bad:true }; }
 }
 
 // Seeded random numbers, so the same link always gives the same grid
@@ -1008,12 +1034,12 @@ function copyText(v, b){
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b && ACT[b.dataset.act]) ACT[b.dataset.act](b, e); });
 
-$('#form').addEventListener('submit', e => {
+$('#form').addEventListener('submit', async e => {
   e.preventDefault();
   const d = formData(), errs = problems(d);
   $('#err').textContent = errs.join(' ');
   if (errs.length){ $('#out').hidden = true; return; }
-  const url = location.href.split('#')[0] + '#' + CONTENT.hashPrefix + enc({ n:d.n, f:d.f, w:d.w, m:d.m, d:d.d });
+  const url = location.href.split('#')[0] + '#' + slug(d.n) + await enc({ n:d.n, f:d.f, w:d.w, m:d.m, d:d.d });
   $('#link').value = url; $('#openLink').href = url; $('#out').hidden = false;
   $('#fileWarn').hidden = location.protocol !== 'file:';
 });
@@ -1077,10 +1103,11 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 // Start
 sizeCanvases(); if (!reduce) requestAnimationFrame(starLoop);
-const fromLink = readLink();
-if (fromLink && !fromLink.bad) startCard(fromLink);
-else if (fromLink && fromLink.bad) show('broken');
-else { buildSetup(); loadDraft(); $('#noteText').textContent = CONTENT.sendNote; show('setup'); }
+readLink().then(fromLink => {
+  if (fromLink && !fromLink.bad) startCard(fromLink);
+  else if (fromLink && fromLink.bad) show('broken');
+  else { buildSetup(); loadDraft(); $('#noteText').textContent = CONTENT.sendNote; show('setup'); }
+});
 }
 </script>
 </body>
